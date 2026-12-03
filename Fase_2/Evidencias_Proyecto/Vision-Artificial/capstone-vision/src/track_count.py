@@ -5,20 +5,16 @@ import logging
 import os
 import sqlite3
 import sys
-import textwrap
 import time
-import unicodedata
 from pathlib import Path
 
 from .config import PROJECT_ROOT, load_config, load_detection_config
 from .count_orientation import ORIENTATION_PATH, load_orientation
 from .count_engine import EntryCounter, Observation
+from .count_hud import HudData, draw_count_hud, draw_people
 from .counting_config import load_counting_config, select_tracker
-from .detect import _label
-from .track import draw_tracks
-from .track_zones import draw_positions
 from .tracker import PersonTracker, TrackHistory
-from .zones import ZoneStore, ZoneObservations, bottom_center, draw_regions
+from .zones import ZoneStore, bottom_center, draw_regions
 
 
 LOGGER = logging.getLogger(__name__)
@@ -52,16 +48,15 @@ def run_count(cv2, camera_config, detection_config, selection, counter, *, clock
             tracker = PersonTracker(detection_config, tracking_config, **selection.constructor_options())
             history = (TrackHistory(tracking_config["trail_length"], tracker.bytetrack_config["track_buffer"])
                        if tracking_config["show_trail"] else None)
-            visual_observations = ZoneObservations()
-            LOGGER.info("Conteo: %s | perfil: %s | cámara: %s | dispositivo efectivo: %s",
-                        selection.label, profile.name, camera_config["camera_index"], tracker.config["device"])
+            LOGGER.info("Conteo: %s | perfil: %s | cámara: %s (%s) | dispositivo efectivo: %s",
+                        selection.label, profile.name, camera_config["camera_index"], info["backend"],
+                        tracker.config["device"])
             LOGGER.info("Estabilidad: >= %.3f s y >= %s observaciones | intervalo maximo del ID: %.3f s",
                         counter.settings.zone_dwell_seconds, counter.settings.min_observations,
                         counter.settings.max_gap_seconds)
             LOGGER.warning("H5.1 interpreta A como exterior y B como zona cercana al baño. Revise físicamente esa orientación; no se cambia el perfil.")
             cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
             fps_start, frames, fps = None, 0, None
-            diagnostic = None
             while True:
                 h, w = frame.shape[:2]
                 profile.check_camera(camera_config["camera_index"], w, h)
@@ -92,40 +87,22 @@ def run_count(cv2, camera_config, detection_config, selection, counter, *, clock
                         LOGGER.info("Conteo | ID %s | episodio %s | zona %s | %s | %s",
                                     identifier, state.episode, state.zone,
                                     state.phase.value, reason)
-                        diagnostic = f"Ultimo cambio ID {identifier}: {state.phase.value} | {reason}"
                 if history is not None: history.update(result.tracks)
                 if fps_start is None: fps_start = now
                 else:
                     frames += 1
                     if now - fps_start >= 1:
                         fps, frames, fps_start = frames / (now - fps_start), 0, now
+                # Solo presentacion: las decisiones del contador ya se tomaron arriba.
                 draw_regions(cv2, frame, {"A": profile.a, "B": profile.b})
-                draw_tracks(cv2, frame, result, tracking_config, detection_config["show_confidence"], history)
-                draw_positions(cv2, frame, result, profile, visual_observations)
-                for item in result.tracks:
-                    state = counter.states[item.track_id]
-                    x, y = bottom_center(item)
-                    _label(cv2, frame, state.phase.value,
-                           (max(0, min(w - 240, round(x))), max(18, min(h - 8, round(y) + 42))))
-                fps_text = f"{fps:.1f}" if fps is not None else "midiendo"
-                inference = f"{result.inference_ms:.1f}" if result.inference_ms is not None else "N/D"
-                labels = (
-                    "LIMPIA - TRANSICIONES ESTABLES A / B",
-                    f"ENTRADAS AL BANO: {counter.total_entries}",  # Hershey no representa Ñ.
-                    f"SALIDAS DEL BANO: {counter.total_exits}",
-                    f"Tracker: {selection.label} | {tracker.config['device']} | conf: {tracker.tracking_confidence:.2f}",
-                    f"Cam: {camera_config['camera_index']} | {w}x{h} | {info['backend']} | perfil: {profile.name}",
-                    f"FPS: {fps_text} | YOLO: {inference} ms | YOLO + tracking: {result.processing_ms:.1f} ms",
-                    f"A: exterior <-> B: puerta | tracks: {len(result.tracks)} | sin ID: {len(result.untracked_detections)}",
-                )
-                for i, label in enumerate(labels): _label(cv2, frame, label, (10, 26 + i * 25))
-                if diagnostic is not None:
-                    # Hershey no representa tildes; la consola conserva el texto completo.
-                    display = unicodedata.normalize("NFKD", diagnostic).encode("ascii", "ignore").decode("ascii")
-                    for i, line in enumerate(textwrap.wrap(display, width=max(12, (w - 20) // 10))):
-                        y = 26 + (len(labels) + i) * 25
-                        if y > h - 8: break
-                        _label(cv2, frame, line, (10, y))
+                draw_people(cv2, frame, result, history, show_track_id=tracking_config.get("show_track_id", True))
+                draw_count_hud(cv2, frame, HudData(
+                    entries=counter.total_entries,
+                    exits=counter.total_exits,
+                    people=len(result.tracks) + len(result.untracked_detections),
+                    tracker_label=selection.label,
+                    fps=fps,
+                ))
                 cv2.imshow(WINDOW, frame)
                 if cv2.waitKey(1) & 0xFF in (ord("q"), 27): break
                 try:

@@ -41,10 +41,12 @@ class IntegrationTests(unittest.TestCase):
             for _,x,y in path]
         counter=EntryCounter(profile())
         timestamps=iter(t for t,_,_ in path)
-        self.run_app(ui,engine,selection,counter,clock=lambda:next(timestamps))
+        with patch.object(track_count,'draw_count_hud',wraps=track_count.draw_count_hud) as hud:
+            self.run_app(ui,engine,selection,counter,clock=lambda:next(timestamps))
         self.assertEqual((counter.total_entries,counter.total_exits),(1,1))
-        texts=[c.args[1] for c in ui.putText.call_args_list]
-        self.assertTrue(any("SALIDAS DEL BANO: 1" in text for text in texts))
+        self.assertEqual(hud.call_count,len(path))
+        shown=hud.call_args.args[2]
+        self.assertEqual((shown.entries,shown.exits),(1,1))
 
     def test_outside_image_box_is_reported_without_stopping_other_tracks(self):
         ui,_,engine,selection=self.setup_run("bytetrack")
@@ -80,16 +82,32 @@ class IntegrationTests(unittest.TestCase):
             results.append(FrameTracks((Track(x*480-12,y*480-100,x*480+12,y*480,.9,0,1),),(),2.,3.))
         engine.track.side_effect=results
         clock=iter(t for t,_,_ in ENTRY)
-        total,factory=self.run_app(ui,engine,selection,clock=lambda:next(clock))
+        with patch.object(track_count,'draw_count_hud',wraps=track_count.draw_count_hud) as hud:
+            total,factory=self.run_app(ui,engine,selection,clock=lambda:next(clock))
         self.assertEqual(total,1)
         self.assertEqual(engine.track.call_count,len(ENTRY))
         factory.assert_called_once_with(load_detection_config(), selection.tracking_config)
         capture.open.assert_called_once()
         self.assertEqual(capture.open.call_args.args[0],load_config()['camera_index'])
         capture.release.assert_called_once()
-        texts=[call.args[1] for call in ui.putText.call_args_list]
-        self.assertTrue(any('ENTRADAS AL BANO: 1' in text for text in texts))
-        self.assertTrue(any('FPS:' in text and 'YOLO + tracking' in text for text in texts))
+        shown=[call.args[2] for call in hud.call_args_list]
+        self.assertEqual(len(shown),len(ENTRY))
+        self.assertEqual((shown[-1].entries,shown[-1].exits),(1,0))
+        self.assertEqual(shown[-1].tracker_label,selection.label)
+        self.assertIsNone(shown[0].fps)  # midiendo hasta completar 1 s
+        self.assertAlmostEqual(shown[-1].fps,7/1.05)  # 7 frames en 1.05 s
+        self.assertEqual(shown[-1].people,1)
+
+    def test_top_left_text_block_was_removed(self):
+        ui,_,engine,selection=self.setup_run()
+        engine.track.return_value=FrameTracks((Track(200.,100.,260.,300.,.9,0,3),),
+                                              (Detection(10.,10.,40.,100.,.9,0),),1.,2.)
+        self.run_app(ui,engine,selection)
+        old_block={(10,26+i*25) for i in range(20)}
+        for call in ui.putText.call_args_list:
+            self.assertNotIn(tuple(call.args[2]),old_block)
+            for old in ('ENTRADAS AL BANO','SALIDAS DEL BANO','Tracker:','FPS:','Cam:','Ultimo cambio'):
+                self.assertNotIn(old,call.args[1])
 
     def test_each_tracker_passes_its_constructor_options(self):
         for name in ('botsort_reid','fasttracker','bytetrack','recovery'):
@@ -102,9 +120,11 @@ class IntegrationTests(unittest.TestCase):
         for device in ('cpu','cuda:0','cuda:1'):
             ui,_,engine,selection=self.setup_run()
             engine.config['device']=device
-            self.run_app(ui,engine,selection)
-            texts=[c.args[1] for c in ui.putText.call_args_list]
-            self.assertTrue(any(device in t and 'Tracker:' in t for t in texts))
+            # El dispositivo efectivo ya no se dibuja en el video: queda en el registro de arranque.
+            with self.assertLogs(track_count.LOGGER,level="INFO") as captured:
+                self.run_app(ui,engine,selection)
+            self.assertTrue(any(f'dispositivo efectivo: {device}' in line and selection.label in line
+                                for line in captured.output))
 
     def test_overlays_follow_raw_frame_inference(self):
         ui,_,engine,selection=self.setup_run()

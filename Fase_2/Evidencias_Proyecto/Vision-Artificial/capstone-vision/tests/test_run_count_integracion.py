@@ -101,9 +101,8 @@ class PruebasBucleIntegracion(unittest.TestCase):
                 return_value=self.tracker,
             ),
             patch.object(track_count, "draw_regions"),
-            patch.object(track_count, "draw_tracks"),
-            patch.object(track_count, "draw_positions"),
-            patch.object(track_count, "_label"),
+            patch.object(track_count, "draw_people"),
+            patch.object(track_count, "draw_count_hud"),
             patch(
                 "src.count_event_bridge.guardar_eventos_confirmados",
                 self.guardar_simulado,
